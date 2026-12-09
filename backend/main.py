@@ -25,13 +25,20 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from psycopg.rows import dict_row
-from psycopg_pool import ConnectionPool
+from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
-from fastapi import FastAPI
+
+try:
+    from psycopg_pool import ConnectionPool
+except ModuleNotFoundError as exc:
+    raise RuntimeError(
+        "Missing dependency 'psycopg_pool'. Install backend dependencies with: "
+        "pip install -r backend/requirements.txt"
+    ) from exc
 
 # `backend/.env` is the Python virtualenv in this repo, so the real env file
 # lives one level up (repo root, written by `neon init`) or in .env.local.
@@ -134,6 +141,20 @@ create table if not exists software (
 );
 
 create index if not exists software_created_at_idx on software (created_at desc);
+
+-- One row per completed checkout. `items` snapshots the purchased titles so a
+-- later edit/delete of a catalog row never breaks an old receipt.
+create table if not exists orders (
+  id uuid primary key default gen_random_uuid(),
+  profile_id uuid references profiles(id) on delete set null,
+  customer_email text,
+  items jsonb not null default '[]'::jsonb,
+  total numeric(10,2) not null default 0,
+  status text not null default 'paid',
+  created_at timestamptz not null default now()
+);
+
+create index if not exists orders_created_at_idx on orders (created_at desc);
 """
 
 
@@ -240,6 +261,19 @@ async def get_current_user(authorization: Optional[str] = Header(None)) -> dict:
     if not profile:
         raise HTTPException(status_code=401, detail="Invalid or expired session")
     return profile
+
+
+async def get_optional_user(authorization: Optional[str] = Header(None)) -> Optional[dict]:
+    """Like get_current_user, but anonymous visitors are allowed (orders are public)."""
+    if not authorization or not authorization.startswith("Bearer "):
+        return None
+    payload = _decode(authorization.split(" ", 1)[1].strip())
+    if not payload or payload.get("kind") != "access":
+        return None
+    return fetch_one(
+        "select id, email, username, role, created_at from profiles where id = %s",
+        (payload.get("sub"),),
+    )
 
 
 async def require_admin(user: dict = Depends(get_current_user)) -> dict:
@@ -524,12 +558,46 @@ def delete_software(item_id: str, user: dict = Depends(require_admin)):
     return None
 
 
-# ---- Admin: short-lived signed download URL ---------------------------
+# ---- Signed download URLs (admin preview + customer receipts) ----------
 def _request_base_url(request: Request) -> str:
     """Prefer the incoming request origin for local dev so localhost and 127.0.0.1 match."""
     if PUBLIC_BASE_URL.startswith(("http://localhost:", "http://127.0.0.1:", "http://[::1]:")) or PUBLIC_BASE_URL in ("http://localhost", "http://127.0.0.1", "http://[::1]"):
         return str(request.base_url).rstrip("/")
     return PUBLIC_BASE_URL
+
+
+def _signed_download_url(request: Request, row: dict, order_id: Optional[str] = None) -> str:
+    """Short-lived link that streams one private installer from the server."""
+    payload = {
+        "sub": row["file_path"],
+        "filename": row.get("file_name") or row["file_path"],
+        "kind": "download",
+        "exp": datetime.now(timezone.utc) + timedelta(seconds=DOWNLOAD_TTL_SECONDS),
+    }
+    if order_id:
+        payload["order"] = str(order_id)
+    token = _encode(payload)
+    return f"{_request_base_url(request)}/api/download?token={token}"
+
+
+def _order_downloads(request: Request, items: list[dict], order_id: str) -> list[dict]:
+    """Map purchased titles to freshly signed download links (skip titles without an installer)."""
+    downloads = []
+    for item in items:
+        row = fetch_one(
+            "select file_path, file_name, file_size from software where id = %s",
+            (item.get("id"),),
+        )
+        if not row or not row.get("file_path"):
+            continue
+        downloads.append({
+            "softwareId": str(item.get("id")),
+            "name": item.get("name"),
+            "fileName": row.get("file_name") or row["file_path"],
+            "fileSize": row.get("file_size"),
+            "url": _signed_download_url(request, row, order_id),
+        })
+    return downloads
 
 
 @app.get("/api/software/{item_id}/download-url")
@@ -538,17 +606,119 @@ def get_download_url(item_id: str, request: Request, user: dict = Depends(requir
     row = fetch_one("select file_path, file_name from software where id = %s", (item_id,))
     if not row or not row.get("file_path"):
         raise HTTPException(status_code=404, detail="No installer on file")
-    token = _encode({
-        "sub": row["file_path"],
-        "filename": row.get("file_name") or row["file_path"],
-        "kind": "download",
-        "exp": datetime.now(timezone.utc) + timedelta(seconds=DOWNLOAD_TTL_SECONDS),
-    })
-    base_url = _request_base_url(request)
     return {
-        "url": f"{base_url}/api/download?token={token}",
+        "url": _signed_download_url(request, row),
         "expiresInSeconds": DOWNLOAD_TTL_SECONDS,
     }
+
+
+# ---- Checkout: create an order, return the buyer's installer links ------
+class OrderItemIn(BaseModel):
+    id: str
+    qty: int = 1
+
+
+class OrderCreate(BaseModel):
+    items: list[OrderItemIn]
+
+
+def _order_payload(row: dict) -> dict:
+    return {
+        "id": str(row["id"]),
+        "date": row["created_at"],
+        "total": row["total"],
+        "status": row["status"],
+        "items": row.get("items") or [],
+        "customerEmail": row.get("customer_email"),
+    }
+
+
+@app.post("/api/orders", status_code=201)
+@limiter.limit("20/minute")
+def create_order(
+    request: Request,
+    body: OrderCreate,
+    user: Optional[dict] = Depends(get_optional_user),
+):
+    if not body.items:
+        raise HTTPException(status_code=400, detail="Your cart is empty")
+
+    lines: list[dict] = []
+    total = 0.0
+    for raw in body.items:
+        try:
+            item_id = str(uuid.UUID(raw.id))
+        except (ValueError, AttributeError):
+            raise HTTPException(
+                status_code=404,
+                detail="One of the titles in your cart is no longer available",
+            )
+        qty = max(1, min(10, int(raw.qty or 1)))
+        row = fetch_one(
+            "select id, name, category, price, file_name, file_size, file_path "
+            "from software where id = %s",
+            (item_id,),
+        )
+        if not row:
+            raise HTTPException(
+                status_code=404,
+                detail="One of the titles in your cart is no longer available",
+            )
+        price = float(row["price"])
+        total += price * qty
+        lines.append({
+            "id": str(row["id"]),
+            "name": row["name"],
+            "category": row["category"],
+            "price": price,
+            "qty": qty,
+        })
+
+    result = execute(
+        "insert into orders (profile_id, customer_email, items, total, status) "
+        "values (%s, %s, %s, %s, 'paid') "
+        "returning id, customer_email, items, total, status, created_at",
+        (
+            user["id"] if user else None,
+            user["email"] if user else None,
+            Jsonb(lines),
+            total,
+        ),
+    )
+    if not result:
+        raise HTTPException(status_code=500, detail="Could not place the order")
+    order = result[0]
+    return {
+        "order": _order_payload(order),
+        "downloads": _order_downloads(request, lines, str(order["id"])),
+    }
+
+
+@app.get("/api/orders")
+def list_orders(user: dict = Depends(require_admin)):
+    rows = fetch_all(
+        "select id, customer_email, items, total, status, created_at "
+        "from orders order by created_at desc limit 200"
+    )
+    return [_order_payload(r) for r in rows]
+
+
+@app.get("/api/orders/{order_id}/downloads")
+def get_order_downloads(order_id: str, request: Request):
+    """Re-issue fresh links from a receipt id (the random UUID is the access key)."""
+    order_id = _uuid_or_404(order_id)
+    order = fetch_one(
+        "select id, customer_email, items, total, status, created_at "
+        "from orders where id = %s",
+        (order_id,),
+    )
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    return {
+        "order": _order_payload(order),
+        "downloads": _order_downloads(request, order.get("items") or [], order_id),
+    }
+
 
 
 @app.get("/api/download")
