@@ -34,6 +34,9 @@ create table if not exists software (
 
 create index if not exists software_created_at_idx on software (created_at desc);
 
+-- Installer bytes live in Postgres so downloads survive restarts/redeploys.
+alter table software add column if not exists file_data bytea;
+
 -- Completed checkouts. `items` snapshots the purchased titles so later catalog
 -- edits/deletes never break an old receipt.
 create table if not exists orders (

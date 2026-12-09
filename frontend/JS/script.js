@@ -10,7 +10,7 @@
 const STORE = {
   catalog: 'dm3_catalog',
   cart: 'dm3_cart',
-  orders: 'dm3_orders',
+  lastOrder: 'dm3_last_order',
   session: 'dm3_admin_session'
 };
 
@@ -138,7 +138,6 @@ const DEFAULT_CATALOG = [
 
 let catalog = loadJSON(STORE.catalog, DEFAULT_CATALOG).map(i => ({ ...i, image: normalizeMediaUrl(i.image || '') }));
 let cart = loadJSON(STORE.cart, []);
-let orders = loadJSON(STORE.orders, []);
 let activeCategory = 'All';
 let editingId = null, pendingDeleteId = null, pendingDeleteTimer = null;
 let pendingImage = null, pendingImageFile = null, pendingFile = null;
@@ -193,6 +192,12 @@ function showView(name) {
 
   if (name === 'home') { renderMarket(document.getElementById('search-input').value); layoutShowcase(); }
   if (name === 'cart') renderCart();
+  if (name === 'downloads') {
+    renderDownloads();
+    refreshDownloads().then(ok => {
+      if (ok && location.hash.slice(1) === 'downloads') renderDownloads();
+    });
+  }
   if (name === 'admin') renderAdmin();
   updateCartBadge();
 }
@@ -344,28 +349,184 @@ function removeFromCart(id) {
   renderCart();
   updateCartBadge();
 }
-function checkout() {
+let lastOrder = loadJSON(STORE.lastOrder, null);
+
+function triggerDownload(url, fileName) {
+  if (!url) return;
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    if (fileName) a.download = fileName;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } catch (err) {
+    toast('Could not start the download — use the Download buttons below');
+  }
+}
+
+function renderDownloadModal(order) {
+  const list = document.getElementById('download-modal-list');
+  const sub = document.getElementById('download-modal-sub');
+  const allBtn = document.getElementById('download-all-btn');
+  if (!list) return;
+  const downloads = (order && order.downloads) || [];
+  const missing = (order && order.missing) || [];
+  const shortId = order && order.id ? order.id.slice(0, 8) + '…' : '';
+  if (sub) {
+    sub.textContent = downloads.length
+      ? `Order ${shortId} · ${formatINR(order.total)}. Click Download to save your installer file${downloads.length > 1 ? 's' : ''}.`
+      : `Order ${shortId} · ${formatINR(order ? order.total : 0)}.`;
+  }
+  if (allBtn) allBtn.hidden = downloads.length < 2;
+  if (!downloads.length && !missing.length) {
+    list.innerHTML = '<p class="muted">This order has no installer file attached yet — please contact the store admin.</p>';
+    return;
+  }
+  list.innerHTML = downloads.map(d => `
+    <div class="cart-row download-row">
+      <div class="cart-row-info">
+        <strong>${esc(d.name || 'Installer')}</strong>
+        <span class="muted">${esc(d.fileName || 'installer')} · ${formatBytes(Number(d.fileSize) || 0)}</span>
+      </div>
+      <button class="btn btn-primary btn-sm" type="button" onclick="downloadOrderFile('${esc(d.softwareId)}')">${ICONS.download} Download</button>
+    </div>`).join('') + missing.map(d => `
+    <div class="cart-row download-row missing">
+      <div class="cart-row-info">
+        <strong>${esc(d.name || 'Installer')}</strong>
+        <span class="muted">${esc(d.reason || 'Installer file unavailable — ask the admin to re-upload it.')}</span>
+      </div>
+      <span class="tag">Unavailable</span>
+    </div>`).join('');
+}
+
+function openDownloadModal(order) {
+  renderDownloadModal(order);
+  const modal = document.getElementById('download-modal');
+  if (!modal) return;
+  modal.hidden = false;
+  document.body.classList.add('modal-open');
+  const first = modal.querySelector('#download-modal-list button') || modal.querySelector('.modal-actions .btn');
+  if (first) first.focus();
+}
+
+function closeDownloadModal() {
+  const modal = document.getElementById('download-modal');
+  if (!modal) return;
+  modal.hidden = true;
+  document.body.classList.remove('modal-open');
+}
+
+async function downloadAllOrderFiles() {
+  await refreshDownloads();
+  const list = (lastOrder && lastOrder.downloads || []).filter(d => d && d.url);
+  if (!list.length) { toast('No installer files in this order'); return; }
+  list.forEach((d, idx) => setTimeout(() => triggerDownload(d.url, d.fileName), idx * 900));
+  toast(list.length > 1 ? 'Starting downloads — allow multiple files if prompted' : 'Download started');
+}
+
+async function checkout() {
   if (!cart.length) return;
-  const items = cart.map(c => {
-    const p = catalog.find(x => x.id === c.id);
-    return p ? { id: c.id, name: p.name, price: p.price, qty: c.qty } : null;
-  }).filter(Boolean);
-  if (!items.length) {
+  const items = cart.map(c => ({ id: c.id, qty: c.qty }));
+  const btn = document.getElementById('checkout-btn');
+  if (btn) btn.disabled = true;
+  try {
+    const data = await apiFetch('/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items })
+    });
     cart = [];
     saveJSON(STORE.cart, cart);
     updateCartBadge();
-    renderCart();
-    toast('Those titles are no longer available — cart cleared');
+
+    lastOrder = {
+      id: data.order.id,
+      date: data.order.date,
+      total: Number(data.order.total) || 0,
+      items: data.order.items || [],
+      downloads: data.downloads || [],
+      missing: data.missing || []
+    };
+    saveJSON(STORE.lastOrder, lastOrder);
+
+    toast(`Payment secured — order placed for ${formatINR(lastOrder.total)}`);
+    go('home');
+    openDownloadModal(lastOrder);
+  } catch (err) {
+    toast(err.message || 'Checkout failed — please try again');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+/* =========================================================
+   Downloads (after checkout)
+   ========================================================= */
+function renderDownloads() {
+  const wrap = document.getElementById('downloads-list');
+  if (!wrap) return;
+  const meta = document.getElementById('downloads-meta');
+  const note = document.getElementById('downloads-note');
+  if (!lastOrder) {
+    wrap.innerHTML = emptyState('No recent order yet — your purchased installers will appear here after checkout.', 'home', 'Browse Marketplace');
+    if (meta) meta.textContent = 'Your purchased installer files are listed here — click Download.';
+    if (note) note.textContent = '';
     return;
   }
-  const total = items.reduce((s, i) => s + i.price * i.qty, 0);
-  orders.unshift({ id: 'ord-' + Date.now(), date: new Date().toLocaleString('en-IN'), items, total });
-  cart = [];
-  saveJSON(STORE.cart, cart);
-  saveJSON(STORE.orders, orders);
-  toast(`Payment secured — order placed for ${formatINR(total)}`);
-  updateCartBadge();
-  go('home');
+  if (meta) {
+    const when = lastOrder.date ? new Date(lastOrder.date).toLocaleString('en-IN') : '';
+    meta.textContent = `Order ${lastOrder.id} · ${formatINR(lastOrder.total)}${when ? ' · ' + when : ''}`;
+  }
+  const downloads = lastOrder.downloads || [];
+  const missing = lastOrder.missing || [];
+  if (!downloads.length && !missing.length) {
+    wrap.innerHTML = emptyState('This order has no downloadable installers yet.', 'home', 'Browse Marketplace');
+    return;
+  }
+  wrap.innerHTML = downloads.map(d => `
+    <div class="cart-row download-row">
+      <div class="cart-row-info">
+        <strong>${esc(d.name || 'Installer')}</strong>
+        <span class="muted">${esc(d.fileName || 'installer')} · ${formatBytes(Number(d.fileSize) || 0)}</span>
+      </div>
+      <button class="btn btn-primary btn-sm" type="button" onclick="downloadOrderFile('${esc(d.softwareId)}')">${ICONS.download} Download</button>
+    </div>`).join('') + missing.map(d => `
+    <div class="cart-row download-row missing">
+      <div class="cart-row-info">
+        <strong>${esc(d.name || 'Installer')}</strong>
+        <span class="muted">${esc(d.reason || 'Installer file unavailable — ask the admin to re-upload it.')}</span>
+      </div>
+      <span class="tag">Unavailable</span>
+    </div>`).join('');
+}
+
+async function refreshDownloads() {
+  if (!lastOrder || !lastOrder.id) return false;
+  try {
+    const data = await apiFetch(`/orders/${lastOrder.id}/downloads`);
+    if (data && data.downloads) {
+      lastOrder.downloads = data.downloads;
+      lastOrder.missing = data.missing || [];
+      if (data.order && data.order.items) lastOrder.items = data.order.items;
+      saveJSON(STORE.lastOrder, lastOrder);
+      return true;
+    }
+  } catch (err) { /* keep the links we already have */ }
+  return false;
+}
+
+async function downloadOrderFile(softwareId) {
+  // Refresh first: signed links expire after a few minutes.
+  await refreshDownloads();
+  const d = (lastOrder && lastOrder.downloads || []).find(x => String(x.softwareId) === String(softwareId));
+  if (!d || !d.url) {
+    toast('This download link expired — place a new order or ask the store admin');
+    return;
+  }
+  triggerDownload(d.url, d.fileName);
 }
 
 /* =========================================================
@@ -423,7 +584,7 @@ async function verifyAdminSession() {
 /* =========================================================
    Admin: catalog
    ========================================================= */
-function renderAdmin() { renderAdminCatalog(); renderAdminOrders(); }
+function renderAdmin() { renderAdminCatalog(); }
 
 function renderAdminCatalog() {
   document.getElementById('admin-catalog-body').innerHTML = catalog.map(i => `
@@ -434,11 +595,6 @@ function renderAdminCatalog() {
       <button class="icon-btn" type="button" onclick="editItem('${esc(i.id)}')" aria-label="Edit ${esc(i.name)}">${ICONS.edit}</button>
       <button class="icon-btn danger" type="button" onclick="deleteItem('${esc(i.id)}')" aria-label="Delete ${esc(i.name)}">${ICONS.trash}</button>
     </td></tr>`).join('') || '<tr><td colspan="5" class="muted">No software yet — add the first title.</td></tr>';
-}
-function renderAdminOrders() {
-  document.getElementById('admin-orders-body').innerHTML = orders.length ? orders.map(o => `
-    <tr><td class="mono">${esc(o.id)}</td><td>${esc(o.date)}</td><td>${o.items.length}</td><td class="mono">${formatINR(o.total)}</td></tr>`).join('')
-    : '<tr><td colspan="4" class="muted">No orders yet.</td></tr>';
 }
 function onImageChange(e) {
   const f = e.target.files[0];
@@ -944,7 +1100,15 @@ function initKeys() {
         if (s) { s.focus(); s.select && s.select(); }
       }, 80);
     }
-    if (e.key === 'Escape' && typing) e.target.blur();
+    if (e.key === 'Escape') {
+      const modal = document.getElementById('download-modal');
+      if (modal && !modal.hidden) {
+        e.preventDefault();
+        closeDownloadModal();
+        return;
+      }
+      if (typing) e.target.blur();
+    }
   });
 }
 

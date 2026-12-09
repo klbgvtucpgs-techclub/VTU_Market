@@ -415,6 +415,36 @@ main{position:relative;z-index:1;max-width:1200px;margin:0 auto;padding:clamp(22
 .summary-line.total{font-size:1.2rem;font-weight:700;border-top:1px solid var(--border);padding-top:12px;margin-top:12px;}
 .secure-badge{display:flex;align-items:center;gap:6px;font-size:.78rem;color:var(--accent-soft);margin:0 0 16px;}
 
+/* ---------- downloads ---------- */
+.download-row{grid-template-columns:1fr auto;}
+.download-row .btn{white-space:nowrap;}
+.download-row.missing{border-style:dashed;opacity:.8;}
+.download-row.missing:hover{transform:none;}
+#downloads-note:empty{display:none;}
+
+/* ---------- download popup ---------- */
+body.modal-open{overflow:hidden;}
+.modal{position:fixed;inset:0;z-index:120;display:grid;place-items:center;padding:20px;}
+.modal[hidden]{display:none;}
+.modal-overlay{position:absolute;inset:0;background:rgb(0 0 0 / .72);backdrop-filter:blur(8px);animation:modalFade .25s var(--ease);}
+.modal-card{
+  position:relative;width:min(540px,100%);max-height:86vh;overflow:auto;padding:28px;border-radius:20px;
+  border:1px solid var(--border-strong);background:linear-gradient(170deg,rgb(var(--card-rgb) / .98),rgb(var(--panel-rgb) / .99));
+  box-shadow:var(--shadow),var(--shadow-glow);animation:modalIn .35s var(--ease);
+}
+.modal-card::before{content:"";position:absolute;inset:0 0 auto;height:2px;border-radius:20px 20px 0 0;background:var(--grad);}
+.modal-close{position:absolute;top:14px;right:14px;font-size:.9rem;}
+.modal-icon{display:grid;place-items:center;width:54px;height:54px;margin-bottom:14px;border-radius:16px;color:var(--on-primary);background:var(--grad);box-shadow:var(--shadow-glow);}
+.modal-card h2{margin:0 0 6px;font-size:1.35rem;}
+.modal-card > .muted{margin:0 0 18px;font-size:.9rem;}
+.modal-list{display:flex;flex-direction:column;gap:10px;margin-bottom:20px;}
+.modal-list .cart-row{margin-bottom:0;background:rgb(var(--tint-rgb) / .04);}
+.modal-actions{display:flex;gap:10px;flex-wrap:wrap;}
+.modal-actions .btn{flex:1;justify-content:center;}
+@keyframes modalFade{from{opacity:0;}to{opacity:1;}}
+@keyframes modalIn{from{opacity:0;transform:translateY(18px) scale(.97);}to{opacity:1;transform:none;}}
+@media (prefers-reduced-motion: reduce){.modal-overlay,.modal-card{animation:none;}}
+
 /* ---------- footer ---------- */
 .footer-link{display:inline-block;margin-top:22px;color:var(--primary-soft);font-weight:600;text-decoration:none;}
 .footer-link:hover{text-decoration:underline;}

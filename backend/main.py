@@ -142,6 +142,11 @@ create table if not exists software (
 
 create index if not exists software_created_at_idx on software (created_at desc);
 
+-- Installer bytes live in Postgres so downloads survive restarts/redeploys
+-- (a deployed server's local disk is ephemeral). file_path is kept as a
+-- fallback for rows uploaded before this column existed.
+alter table software add column if not exists file_data bytea;
+
 -- One row per completed checkout. `items` snapshots the purchased titles so a
 -- later edit/delete of a catalog row never breaks an old receipt.
 create table if not exists orders (
@@ -173,6 +178,20 @@ def init_schema() -> None:
     with pool.connection() as conn:
         with conn.cursor() as cur:
             cur.execute(SCHEMA_SQL)
+
+
+def migrate_installers_to_db() -> None:
+    """Copy installers that only exist on local disk into Postgres (one-time, idempotent)."""
+    rows = fetch_all(
+        "select id, file_path from software where file_path is not null and file_data is null"
+    )
+    for row in rows:
+        target = (INSTALLER_DIR / Path(row["file_path"]).name).resolve()
+        if INSTALLER_DIR in target.parents and target.is_file():
+            execute(
+                "update software set file_data = %s where id = %s",
+                (target.read_bytes(), row["id"]),
+            )
 
 
 def ensure_bootstrap_admin() -> None:
@@ -316,7 +335,12 @@ async def _upload_image(file: UploadFile) -> dict:
 
 async def _upload_installer(file: UploadFile) -> dict:
     name, contents = await _store(file, INSTALLER_DIR, MAX_INSTALLER_BYTES)
-    return {"file_path": name, "file_name": file.filename, "file_size": len(contents)}
+    return {
+        "file_path": name,
+        "file_name": file.filename,
+        "file_size": len(contents),
+        "file_data": contents,   # durable copy in Postgres
+    }
 
 
 def _delete_image(image_url: Optional[str]) -> None:
@@ -341,6 +365,7 @@ async def lifespan(app: FastAPI):
     pool.wait(timeout=20)
     _with_retry(init_schema)
     _with_retry(ensure_bootstrap_admin)
+    _with_retry(migrate_installers_to_db)
     yield
     pool.close()
 
@@ -465,6 +490,12 @@ def me(user: dict = Depends(get_current_user)):
 
 
 # ---- Public: read the catalog ------------------------------------------
+# Never `select *` here: it would pull the (potentially huge) installer bytes.
+CATALOG_COLUMNS = (
+    "id, name, category, price, description, image_url, file_name, file_size, created_at"
+)
+
+
 def public_software(row: dict) -> dict:
     """Catalog shape for the browser — never exposes the private file path."""
     return {
@@ -482,7 +513,10 @@ def public_software(row: dict) -> dict:
 
 @app.get("/api/software")
 def list_software():
-    return [public_software(r) for r in fetch_all("select * from software order by created_at desc")]
+    return [
+        public_software(r)
+        for r in fetch_all(f"select {CATALOG_COLUMNS} from software order by created_at desc")
+    ]
 
 
 # ---- Admin: create ------------------------------------------------------
@@ -505,7 +539,8 @@ async def create_software(
     columns = ", ".join(row)
     placeholders = ", ".join(["%s"] * len(row))
     result = execute(
-        f"insert into software ({columns}) values ({placeholders}) returning *",
+        f"insert into software ({columns}) values ({placeholders}) "
+        f"returning {CATALOG_COLUMNS}",
         tuple(row.values()),
     )
     if not result:
@@ -537,7 +572,7 @@ async def update_software(
 
     assignments = ", ".join(f"{col} = %s" for col in patch)
     result = execute(
-        f"update software set {assignments} where id = %s returning *",
+        f"update software set {assignments} where id = %s returning {CATALOG_COLUMNS}",
         (*patch.values(), item_id),
     )
     if not result:
@@ -566,11 +601,42 @@ def _request_base_url(request: Request) -> str:
     return PUBLIC_BASE_URL
 
 
+def _uuid_or_none(value) -> Optional[str]:
+    try:
+        return str(uuid.UUID(str(value)))
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def _disk_installer(file_path: Optional[str]) -> Optional[Path]:
+    """Return the on-disk installer if it still exists (fallback for pre-Postgres rows)."""
+    if not file_path:
+        return None
+    candidate = (INSTALLER_DIR / Path(file_path).name).resolve()
+    if INSTALLER_DIR in candidate.parents and candidate.is_file():
+        return candidate
+    return None
+
+
+def _installer_row(item_id: str) -> Optional[dict]:
+    return fetch_one(
+        "select id, file_path, file_name, file_size, (file_data is not null) as has_data "
+        "from software where id = %s",
+        (item_id,),
+    )
+
+
+def _installer_available(row: Optional[dict]) -> bool:
+    if not row:
+        return False
+    return bool(row.get("has_data")) or _disk_installer(row.get("file_path")) is not None
+
+
 def _signed_download_url(request: Request, row: dict, order_id: Optional[str] = None) -> str:
     """Short-lived link that streams one private installer from the server."""
     payload = {
-        "sub": row["file_path"],
-        "filename": row.get("file_name") or row["file_path"],
+        "sub": str(row["id"]),
+        "filename": row.get("file_name") or row.get("file_path") or "installer",
         "kind": "download",
         "exp": datetime.now(timezone.utc) + timedelta(seconds=DOWNLOAD_TTL_SECONDS),
     }
@@ -580,31 +646,39 @@ def _signed_download_url(request: Request, row: dict, order_id: Optional[str] = 
     return f"{_request_base_url(request)}/api/download?token={token}"
 
 
-def _order_downloads(request: Request, items: list[dict], order_id: str) -> list[dict]:
-    """Map purchased titles to freshly signed download links (skip titles without an installer)."""
-    downloads = []
+def _order_downloads(
+    request: Request, items: list[dict], order_id: str
+) -> tuple[list[dict], list[dict]]:
+    """Split purchased titles into downloadable files and missing/incomplete ones."""
+    downloads: list[dict] = []
+    missing: list[dict] = []
     for item in items:
-        row = fetch_one(
-            "select file_path, file_name, file_size from software where id = %s",
-            (item.get("id"),),
-        )
-        if not row or not row.get("file_path"):
-            continue
-        downloads.append({
+        item_id = _uuid_or_none(item.get("id"))
+        row = _installer_row(item_id) if item_id else None
+        base = {
             "softwareId": str(item.get("id")),
             "name": item.get("name"),
-            "fileName": row.get("file_name") or row["file_path"],
+            "fileName": (row or {}).get("file_name") or "installer",
+        }
+        if not _installer_available(row):
+            missing.append({
+                **base,
+                "reason": "The installer file is missing on the server — ask the admin to re-upload it.",
+            })
+            continue
+        downloads.append({
+            **base,
             "fileSize": row.get("file_size"),
             "url": _signed_download_url(request, row, order_id),
         })
-    return downloads
+    return downloads, missing
 
 
 @app.get("/api/software/{item_id}/download-url")
 def get_download_url(item_id: str, request: Request, user: dict = Depends(require_admin)):
     item_id = _uuid_or_404(item_id)
-    row = fetch_one("select file_path, file_name from software where id = %s", (item_id,))
-    if not row or not row.get("file_path"):
+    row = _installer_row(item_id)
+    if not _installer_available(row):
         raise HTTPException(status_code=404, detail="No installer on file")
     return {
         "url": _signed_download_url(request, row),
@@ -688,9 +762,11 @@ def create_order(
     if not result:
         raise HTTPException(status_code=500, detail="Could not place the order")
     order = result[0]
+    downloads, missing = _order_downloads(request, lines, str(order["id"]))
     return {
         "order": _order_payload(order),
-        "downloads": _order_downloads(request, lines, str(order["id"])),
+        "downloads": downloads,
+        "missing": missing,
     }
 
 
@@ -714,11 +790,23 @@ def get_order_downloads(order_id: str, request: Request):
     )
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
+    downloads, missing = _order_downloads(request, order.get("items") or [], order_id)
     return {
         "order": _order_payload(order),
-        "downloads": _order_downloads(request, order.get("items") or [], order_id),
+        "downloads": downloads,
+        "missing": missing,
     }
 
+
+def _attachment_disposition(filename: str) -> str:
+    safe = Path(filename).name.replace("\r", "").replace("\n", "").replace('"', "")
+    safe = safe or "installer"
+    try:
+        safe.encode("ascii")
+        return f'attachment; filename="{safe}"'
+    except UnicodeEncodeError:
+        from urllib.parse import quote
+        return f"attachment; filename*=utf-8''{quote(safe)}"
 
 
 @app.get("/api/download")
@@ -726,10 +814,36 @@ def download_installer(token: str):
     payload = _decode(token)
     if not payload or payload.get("kind") != "download":
         raise HTTPException(status_code=401, detail="Invalid or expired link")
-    target = (INSTALLER_DIR / Path(payload.get("sub", "")).name).resolve()
-    if INSTALLER_DIR not in target.parents or not target.is_file():
-        raise HTTPException(status_code=404, detail="File not found")
-    return FileResponse(target, filename=payload.get("filename") or target.name)
+
+    filename = Path(str(payload.get("filename") or "installer")).name or "installer"
+    subject = str(payload.get("sub") or "")
+    item_id = _uuid_or_none(subject)
+
+    if item_id:
+        row = fetch_one(
+            "select file_path, file_name, file_data from software where id = %s",
+            (item_id,),
+        )
+        if row:
+            if row.get("file_data") is not None:
+                return Response(
+                    content=bytes(row["file_data"]),
+                    media_type="application/octet-stream",
+                    headers={"Content-Disposition": _attachment_disposition(filename)},
+                )
+            target = _disk_installer(row.get("file_path"))
+            if target:
+                return FileResponse(target, filename=row.get("file_name") or filename)
+    else:
+        # Older links embedded the file name instead of the software id.
+        target = _disk_installer(subject)
+        if target:
+            return FileResponse(target, filename=filename)
+
+    raise HTTPException(
+        status_code=404,
+        detail="The installer file is missing on the server — ask the admin to re-upload it",
+    )
 
 
 @app.get("/health")
