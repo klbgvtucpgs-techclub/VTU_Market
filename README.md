@@ -1,3 +1,13 @@
+<<<<<<< HEAD
+=======
+# VTU_Market
+You can buy the any assets or .exe files and  any other recourse
+
+<<<<<<< HEAD
+# VTU_Market
+You can buy the any assets or .exe files and  any other recourse
+=======
+>>>>>>> cd4857938517ab9441289a5b59632c31487292f9
 # DevMarket API — FastAPI + Neon Postgres
 
 Backend for the DevMarket storefront in `frontend/`. Data lives in a Neon
@@ -99,3 +109,7 @@ The storefront uses a single `black` shades palette (`Pure black/charcoal shades
 with white accents`) defined in `frontend/CSS/style.css` and locked via
 `<html data-theme="black">` in `frontend/index.html`, ensuring every local
 address renders identically.
+<<<<<<< HEAD
+=======
+>>>>>>> d4071ac (host address problem)
+>>>>>>> cd4857938517ab9441289a5b59632c31487292f9
