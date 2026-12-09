@@ -1,0 +1,17 @@
+# Secrets / local env
+.env
+.env.local
+backend/.env.local
+frontend/config.js
+
+# Uploaded files
+backend/uploads/
+
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# Neon CLI local state
+.neon

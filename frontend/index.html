@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="black">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="DevMarket — a 3D software marketplace with checksum-verified downloads, instant licences and prices in Indian rupees.">
+<meta name="theme-color" content="#030303">
+<script>
+  try { localStorage.removeItem('dm3_theme'); } catch (e) { /* storage unavailable */ }
+</script>
+<title>DevMarket — 3D Software Marketplace</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23141414'/%3E%3Cpath d='M12 4.6 19.4 8.4v7.2L12 19.4 4.6 15.6V8.4z' fill='none' stroke='%23f5f5f5' stroke-width='1.4'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="../frontend/CSS/style.css?v=black">
+<script src="config.js?v=black"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<!-- ambient 4D background layers -->
+<div class="bg-aurora" aria-hidden="true">
+  <span class="orb orb-1"></span>
+  <span class="orb orb-2"></span>
+  <span class="orb orb-3"></span>
+</div>
+<canvas id="fx-canvas" aria-hidden="true"></canvas>
+<div id="cursor-glow" aria-hidden="true"></div>
+<div class="scroll-progress" aria-hidden="true"><span id="scroll-bar"></span></div>
+
+<header class="topbar" id="topbar">
+  <a class="brand" href="#home" onclick="go('home');return false" aria-label="DevMarket home">
+    <span class="brand-mark" aria-hidden="true">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.6 21 7.4v9.2L12 21.4 3 16.6V7.4z"/><path d="M3 7.4l9 4.8 9-4.8"/><path d="M12 12.2v9.2"/></svg>
+    </span>
+    <span class="brand-text">DevMarket<span class="brand-dot">.</span></span>
+  </a>
+
+  <nav class="nav-buttons" aria-label="Main navigation">
+    <button class="nav-btn" type="button" data-view="home" onclick="go('home')" aria-label="Marketplace">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9 21v-6h6v6"/></svg>
+      <span>Marketplace</span>
+    </button>
+    <button class="nav-btn" type="button" data-view="cart" onclick="go('cart')" aria-label="Cart">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="20" r="1.3"/><circle cx="18" cy="20" r="1.3"/><path d="M3 4h2l2.4 12.2a2 2 0 0 0 2 1.6h7.9a2 2 0 0 0 2-1.6L21 8H6"/></svg>
+      <span>Cart</span>
+      <span id="cart-badge" class="badge" hidden>0</span>
+    </button>
+    <button class="nav-btn" type="button" data-view="admin" onclick="go('admin')" aria-label="Admin">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>
+      <span>Admin</span>
+    </button>
+  </nav>
+</header>
+
+<main id="main">
+  <!-- MARKETPLACE -->
+  <section id="view-home" class="view active">
+    <div class="hero">
+      <div class="hero-copy">
+        <span class="eyebrow"><span class="dot" aria-hidden="true"></span> VTU-CLUBS MARKET</span>
+        <h1 class="hero-title">
+          <span class="word">Discover</span>
+          <span class="word">trusted</span>
+          <span class="word grad">software</span>
+        </h1>
+        <p class="hero-sub">Browse, buy and manage licensed software from one secure marketplace — checksum-verified downloads, instant licences, and every price in Indian rupees.</p>
+
+        <div class="search-box">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4-4"/></svg>
+          <input id="search-input" type="text" placeholder="Search software or category…" oninput="renderMarket(this.value)" aria-label="Search software" autocomplete="off">
+          <kbd class="kbd" aria-hidden="true">/</kbd>
+        </div>
+
+        <div class="hero-actions">
+          <button class="btn btn-primary magnetic" id="hero-explore" type="button" onclick="scrollToId('showcase-section')">
+            Explore 3D showroom
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M6 13l6 6 6-6"/></svg>
+          </button>
+          <button class="btn btn-ghost" type="button" onclick="go('cart')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="20" r="1.3"/><circle cx="18" cy="20" r="1.3"/><path d="M3 4h2l2.4 12.2a2 2 0 0 0 2 1.6h7.9a2 2 0 0 0 2-1.6L21 8H6"/></svg>
+            View cart
+          </button>
+        </div>
+
+        <ul class="hero-stats" aria-label="Marketplace highlights">
+          <li><strong id="stat-titles">0</strong><span>curated titles</span></li>
+          <li><strong>₹ INR</strong><span>local pricing</span></li>
+          <li><strong>256-bit</strong><span>secure checkout</span></li>
+        </ul>
+      </div>
+
+      <!-- decorative 3D scene -->
+      <div class="scene" id="hero-scene" aria-hidden="true">
+        <div class="ring ring-a"></div>
+        <div class="ring ring-b"></div>
+        <div class="ring ring-c"></div>
+        <div class="cube-wrap" id="hero-cube">
+          <div class="cube">
+            <div class="face face-front">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.6 21 7.4v9.2L12 21.4 3 16.6V7.4z"/><path d="M3 7.4l9 4.8 9-4.8"/><path d="M12 12.2v9.2"/></svg>
+              <span>Store</span>
+            </div>
+            <div class="face face-right">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>
+              <span>Secure</span>
+            </div>
+            <div class="face face-back">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+              <span>Analytics</span>
+            </div>
+            <div class="face face-left">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.7 0 2-1.2 1.2-2.2-.7-1 .1-2.3 1.4-2.3H17a4 4 0 0 0 4-4c0-5-4-9.5-9-9.5z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="14.5" cy="7.5" r="1"/></svg>
+              <span>Design</span>
+            </div>
+            <div class="face face-top">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 8.7 4 4 0 0 1 17.5 18z"/></svg>
+              <span>Cloud</span>
+            </div>
+            <div class="face face-bottom">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>
+              <span>Instant</span>
+            </div>
+          </div>
+        </div>
+        <div class="scene-floor"></div>
+        <span class="chip chip-a"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg> Checksum verified</span>
+        <span class="chip chip-b"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg> Instant licence</span>
+        <span class="chip chip-c"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4v16M18 4v16M6 9h6a3 3 0 0 1 0 6H6"/></svg> Prices in ₹</span>
+      </div>
+    </div>
+
+    <!-- 3D SHOWROOM -->
+    <section class="showcase-section" id="showcase-section" aria-labelledby="showcase-title">
+      <div class="section-head">
+        <div>
+          <h2 id="showcase-title">3D Showroom</h2>
+          <p class="section-sub">Drag to spin the carousel, use ← → keys, or let it orbit.</p>
+        </div>
+        <div class="carousel-controls">
+          <button class="icon-btn" type="button" onclick="rotateShowcase(-1)" aria-label="Previous title">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <button class="icon-btn" id="carousel-pause" type="button" onclick="toggleCarousel()" aria-pressed="false" aria-label="Pause carousel auto-rotation">
+            <svg class="icon-pause" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+            <svg class="icon-play" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+          </button>
+          <button class="icon-btn" type="button" onclick="rotateShowcase(1)" aria-label="Next title">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="carousel3d" id="carousel" tabindex="0" role="group" aria-roledescription="carousel" aria-label="Featured software in 3D">
+        <div class="carousel-stage" id="showcase-stage"></div>
+      </div>
+      <p class="carousel-hint">Tip: the front card is interactive — add it straight to your cart.</p>
+    </section>
+
+    <!-- MARKETPLACE GRID -->
+    <section class="market-section" id="market-section" aria-labelledby="market-title">
+      <div class="section-head">
+        <div>
+          <h2 id="market-title">Marketplace</h2>
+          <p class="section-sub"><span id="market-count">0</span> titles available · prices in ₹</p>
+        </div>
+      </div>
+      <div class="filters" id="category-filters" role="group" aria-label="Filter by category"></div>
+      <div class="grid" id="market-grid"></div>
+    </section>
+  </section>
+
+  <!-- CART -->
+  <section id="view-cart" class="view">
+    <div class="section-head">
+      <div>
+        <h2>Your Cart</h2>
+        <p class="section-sub">Every purchase includes a checksum-verified installer and an instant licence.</p>
+      </div>
+      <button class="btn btn-ghost" type="button" onclick="go('home')">Continue Shopping</button>
+    </div>
+    <div id="cart-list"></div>
+    <div id="cart-summary" class="cart-summary">
+      <div class="secure-badge">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="1.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+        256-bit encrypted secure checkout
+      </div>
+      <div class="summary-line"><span>Subtotal</span><span id="cart-subtotal" class="mono">₹0</span></div>
+      <div class="summary-line muted-line"><span>Taxes</span><span class="mono">Included</span></div>
+      <div class="summary-line total"><span>Total</span><span id="cart-total" class="mono">₹0</span></div>
+      <button class="btn btn-accent" style="width:100%;justify-content:center" type="button" onclick="checkout()">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>
+        Checkout securely
+      </button>
+      <p class="hint">Demo checkout — no payment is processed and nothing leaves this browser.</p>
+    </div>
+  </section>
+
+  <!-- ADMIN LOGIN -->
+  <section id="view-admin-login" class="view">
+    <div class="login-wrap">
+      <div class="lock-icon">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="1.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+      </div>
+      <h1>Admin Sign In</h1>
+      <p class="muted">Restricted area — store administrators only.</p>
+    </div>
+    <form class="form-panel login-form" onsubmit="adminLogin(event)">
+      <div class="form-row"><label for="login-user">Email or username</label><input id="login-user" type="text" required autocomplete="username" spellcheck="false"></div>
+      <div class="form-row"><label for="login-pass">Password</label><input id="login-pass" type="password" required autocomplete="current-password"></div>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center">Sign In</button>
+      </div>
+    </form>
+    <a class="footer-link center" href="#home" onclick="go('home');return false">← Back to Marketplace</a>
+  </section>
+
+  <!-- ADMIN -->
+  <section id="view-admin" class="view">
+    <div class="hero compact">
+      <div class="hero-copy">
+        <h1>Store Admin</h1>
+        <p class="hero-sub">Manage the software catalog and review orders — all prices in ₹.</p>
+      </div>
+      <button class="btn btn-ghost" type="button" onclick="adminLogout()">Log out</button>
+    </div>
+    <div class="admin-banner">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="1.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+      Protected route — in production this panel requires an authenticated admin role (JWT + RBAC) enforced server-side.
+    </div>
+    <div class="section-head">
+      <h2>Catalog</h2>
+      <button class="btn btn-primary" type="button" onclick="openAddForm()">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+        Add Software
+      </button>
+    </div>
+    <div id="admin-form" class="form-panel hidden">
+      <h3 id="admin-form-title" style="margin-top:0">Add Software</h3>
+      <form onsubmit="saveItem(event)">
+        <div class="form-row"><label for="f-name">Name</label><input id="f-name" required></div>
+        <div class="form-row"><label for="f-category">Category</label><input id="f-category" required></div>
+        <div class="form-row"><label for="f-price">Price (₹ INR)</label><input id="f-price" type="number" min="0" step="1" inputmode="numeric" placeholder="4999" required></div>
+        <div class="form-row"><label for="f-desc">Description</label><textarea id="f-desc" rows="3"></textarea></div>
+        <div class="form-row">
+          <label for="f-image">App icon / screenshot</label>
+          <input type="file" id="f-image" accept="image/*" onchange="onImageChange(event)">
+          <img id="image-preview" class="image-preview" alt="Preview" hidden>
+        </div>
+        <div class="form-row">
+          <label for="f-package">Installer file (.exe, .msi, .zip, .dmg, .pkg, .deb, .AppImage…)</label>
+          <input type="file" id="f-package" accept=".exe,.msi,.zip,.dmg,.pkg,.AppImage,.deb,.rpm,.bin" onchange="onPackageChange(event)">
+          <span id="package-name" class="muted hint"></span>
+        </div>
+        <p class="muted hint">Icons and installers are uploaded through the backend to the server when you hit Save — nothing is kept in browser storage.</p>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">Save</button>
+          <button type="button" class="btn btn-ghost" onclick="closeForm()">Cancel</button>
+        </div>
+      </form>
+    </div>
+    <div class="table-wrap" style="margin-bottom:28px">
+      <table>
+        <thead><tr><th>Name</th><th>Category</th><th>Price</th><th>Installer</th><th>Actions</th></tr></thead>
+        <tbody id="admin-catalog-body"></tbody>
+      </table>
+    </div>
+    <div class="section-head"><h2>Orders</h2></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Order ID</th><th>Date</th><th>Items</th><th>Total</th></tr></thead>
+        <tbody id="admin-orders-body"></tbody>
+      </table>
+    </div>
+    <a class="footer-link" href="#home" onclick="go('home');return false">← Back to Marketplace (customer view)</a>
+  </section>
+
+  <footer class="site-foot">
+    <span>DevMarket · powered by Neon Postgres</span>
+    <span class="mono">₹ INR · 3D motion · checksum-verified</span>
+    <span class="mono"><a id="link-health" href="/health" target="_blank" rel="noopener">API health</a> · <a id="link-docs" href="/docs" target="_blank" rel="noopener">API docs</a></span>
+  </footer>
+</main>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="../frontend/JS/script.js?v=black"></script>
+</body>
+</html>
