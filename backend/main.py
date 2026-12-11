@@ -73,8 +73,14 @@ INSTALLER_DIR = UPLOAD_ROOT / "installers"  # private, only via signed download 
 IMAGE_DIR.mkdir(parents=True, exist_ok=True)
 INSTALLER_DIR.mkdir(parents=True, exist_ok=True)
 
-MAX_IMAGE_BYTES = int(os.environ.get("MAX_IMAGE_BYTES", 10 * 1024 * 1024))       # 10 MB
-MAX_INSTALLER_BYTES = int(os.environ.get("MAX_INSTALLER_BYTES", 500 * 1024 * 1024))  # 500 MB
+# Set to 0 (or a negative value) to disable the size limit.
+MAX_IMAGE_BYTES = int(os.environ.get("MAX_IMAGE_BYTES", 0))       # 0 = no limit
+MAX_INSTALLER_BYTES = int(os.environ.get("MAX_INSTALLER_BYTES", 0))  # 0 = no limit
+# Control whether installer bytes are also copied into Postgres (durable across redeploys).
+# >0 = store in DB only when file size <= this many bytes (default 100 MB).
+# 0  = never store in DB (disk only; best for very large files / no limit).
+# -1 = always store in DB (not recommended for very large files).
+MAX_INSTALLER_DB_BYTES = int(os.environ.get("MAX_INSTALLER_DB_BYTES", 100 * 1024 * 1024))
 
 # Static storefront (served at / and /frontend/*). Anchored to this file, not cwd.
 FRONTEND_DIR = (HERE.parent / "frontend").resolve()
@@ -311,21 +317,40 @@ def _unique_name(filename: Optional[str]) -> str:
     return f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}{_safe_suffix(filename)}"
 
 
-async def _store(file: UploadFile, directory: Path, max_bytes: int) -> tuple[str, bytes]:
-    if file.size is not None and file.size > max_bytes:
-        raise HTTPException(
-            status_code=413,
-            detail=f"File is too large (limit {max_bytes // (1024 * 1024)} MB)",
-        )
-    contents = await file.read()
-    if len(contents) > max_bytes:
+async def _store(file: UploadFile, directory: Path, max_bytes: int) -> tuple[str, int]:
+    """Stream an upload to disk. Returns (stored_name, size_bytes).
+
+    max_bytes <= 0 means no size limit.
+    """
+    if max_bytes > 0 and file.size is not None and file.size > max_bytes:
         raise HTTPException(
             status_code=413,
             detail=f"File is too large (limit {max_bytes // (1024 * 1024)} MB)",
         )
     name = _unique_name(file.filename)
-    (directory / name).write_bytes(contents)
-    return name, contents
+    target = directory / name
+    size = 0
+    chunk_size = 1024 * 1024  # 1 MB
+    try:
+        with target.open("wb") as out:
+            while True:
+                chunk = await file.read(chunk_size)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if max_bytes > 0 and size > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"File is too large (limit {max_bytes // (1024 * 1024)} MB)",
+                    )
+                out.write(chunk)
+    except Exception:
+        # Don't leave a partial file behind on error/cancel.
+        target.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
+    return name, size
 
 
 async def _upload_image(file: UploadFile) -> dict:
@@ -334,12 +359,25 @@ async def _upload_image(file: UploadFile) -> dict:
 
 
 async def _upload_installer(file: UploadFile) -> dict:
-    name, contents = await _store(file, INSTALLER_DIR, MAX_INSTALLER_BYTES)
+    name, size = await _store(file, INSTALLER_DIR, MAX_INSTALLER_BYTES)
+    target = (INSTALLER_DIR / name).resolve()
+    file_data = None
+    if target.is_file():
+        should_store = (
+            MAX_INSTALLER_DB_BYTES == -1
+            or (MAX_INSTALLER_DB_BYTES > 0 and size <= MAX_INSTALLER_DB_BYTES)
+        )
+        if should_store:
+            try:
+                file_data = target.read_bytes()
+            except (MemoryError, OSError):
+                # Very large file: keep the on-disk copy; DB copy is skipped.
+                file_data = None
     return {
         "file_path": name,
         "file_name": file.filename,
-        "file_size": len(contents),
-        "file_data": contents,   # durable copy in Postgres
+        "file_size": size,
+        "file_data": file_data,   # durable copy in Postgres (when possible)
     }
 
 
